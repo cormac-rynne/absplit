@@ -1,3 +1,5 @@
+from typing import Any, List, Optional, Type
+
 import numpy as np
 import pandas as pd
 
@@ -18,16 +20,16 @@ class SplitBase:
 
     def __init__(
         self,
-        df: pd.DataFrame,
+        df: Optional[pd.DataFrame],
         metrics: list,
         splitting: str,
-        date_col: str = None,
-        optimizer: BaseOptimizer = None,
-        cost_strategy_cls: type = None,
-        pipeline: DataPipeline = None,
-        metric_weights: dict = None,
-        ga_params: dict = None,
-        seed: int = None,
+        date_col: Optional[str] = None,
+        optimizer: Optional[BaseOptimizer] = None,
+        cost_strategy_cls: Optional[Type[Any]] = None,
+        pipeline: Optional[DataPipeline] = None,
+        metric_weights: Optional[dict] = None,
+        ga_params: Optional[dict] = None,
+        seed: Optional[int] = None,
         **kwargs,
     ):
 
@@ -82,7 +84,7 @@ class ABSplit(SplitBase):
     def __init__(
         self,
         splits: list = [0.5, 0.5],
-        stratify_by: list = None,  # <--- NEW
+        stratify_by: Optional[List[str]] = None,  # <--- NEW
         n_seeds: int = 0,
         stratification_penalty: float = 0.0,  # <--- NEW
         size_penalty=0.0,
@@ -99,6 +101,9 @@ class ABSplit(SplitBase):
 
     def run(self) -> SplitResult:
         logger.info("Starting ABSplit optimization...")
+
+        if self.df is None:
+            raise ValueError("Input DataFrame `df` cannot be None for ABSplit.")
 
         # 1. Pipeline Setup
         if self._injected_pipeline:

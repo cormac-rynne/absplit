@@ -115,14 +115,17 @@ class MetricScaler(BaseTransformer):
         if not self.scale_flag:
             return ctx
 
+        # Ensure columns selection is always a list so pandas returns a DataFrame (2D) not a Series (1D)
+        cols = self.metrics if isinstance(self.metrics, list) else [self.metrics]
+
         # If no scaler provided, create one. Otherwise use the injected one.
         if self.scaler is None:
             self.scaler = preprocessing.MinMaxScaler()
-            # Fit and transform
-            ctx.df[self.metrics] = self.scaler.fit_transform(ctx.df[self.metrics])
+            # Fit and transform using a 2D matrix-like object
+            ctx.df[cols] = self.scaler.fit_transform(ctx.df[cols])
         else:
             # Transform only (using pre-fitted statistics)
-            ctx.df[self.metrics] = self.scaler.transform(ctx.df[self.metrics])
+            ctx.df[cols] = self.scaler.transform(ctx.df[cols])
 
         ctx.scaler = self.scaler
         return ctx
@@ -142,15 +145,21 @@ class TimeseriesUnstacker(BaseTransformer):
     def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
         df = ctx.df
 
+        # Ensure metrics is always a list so pandas returns a DataFrame when indexing
+        metrics = self.metrics if isinstance(self.metrics, list) else [self.metrics]
+
         if self.date_col:
             # Pivot: Index=ID, Cols=Date, Values=Metrics
             processed_df = df.pivot_table(
-                index=self.splitting_col, columns=self.date_col, values=self.metrics, aggfunc="sum"
+                index=self.splitting_col, columns=self.date_col, values=metrics, aggfunc="sum"
             )
             processed_df = processed_df.sort_index(axis=1)
         else:
             # Static Case
-            processed_df = df.set_index(self.splitting_col)[self.metrics]
+            processed_df = df.set_index(self.splitting_col)[metrics]
+            # Coerce Series -> DataFrame to keep a consistent DataFrame type
+            if isinstance(processed_df, pd.Series):
+                processed_df = processed_df.to_frame()
             processed_df.columns = pd.MultiIndex.from_product([processed_df.columns, [0]])
 
         processed_df = self._handle_missing(processed_df)
@@ -183,9 +192,26 @@ class MatrixReshaper(BaseTransformer):
 
     def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
         df = ctx.processed_df
+
+        # Defensive checks to provide clear errors instead of AttributeErrors
+        if df is None:
+            raise ValueError(
+                "MatrixReshaper requires 'processed_df' to be set; ensure TimeseriesUnstacker ran before this step."
+            )
+        if df.empty:
+            raise ValueError("processed_df is empty; cannot reshape to matrix.")
+
         n_pop = len(df.index)
-        n_metrics = len(self.metrics)
-        n_time = int(df.shape[1] / n_metrics)
+
+        # Ensure metrics is always a list for consistent behavior
+        n_metrics = len(self.metrics) if isinstance(self.metrics, list) else 1
+
+        # Validate that columns are compatible with metrics
+        total_cols = df.shape[1]
+        if total_cols % n_metrics != 0:
+            raise ValueError(f"Number of columns ({total_cols}) is not divisible by number of metrics ({n_metrics}).")
+
+        n_time = int(total_cols / n_metrics)
 
         values = df.values
         # Reshape to (Population, Metrics, Time) then Transpose to (Metrics, Population, Time)
@@ -247,7 +273,7 @@ class PopulationSeeder(BaseTransformer):
     2. Latin Hypercube Sampling (LHS) for better search space coverage.
     """
 
-    def __init__(self, splits: list, n_samples: int = 20, method: str = "lhs", seed: int = None):
+    def __init__(self, splits: list, n_samples: int = 20, method: str = "lhs", seed: Optional[int] = None):
         self.splits = splits
         self.n_samples = n_samples
         self.method = method
@@ -358,7 +384,7 @@ class DataPipeline:
         cutoff_date=None,
         missing_dates="median",
         seeding_method="lhs",  # New Param
-        seed: int = None,
+        seed: Optional[int] = None,
     ):
         self.context = PipelineContext(
             df=pd.DataFrame(),  # Placeholer

@@ -1,4 +1,5 @@
 from itertools import combinations
+from typing import Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,8 +23,8 @@ class SplitResult:
         solution_vector: np.ndarray,
         preprocessor,
         metrics: list,
-        date_col: str = None,
-        splitting_col: str = None,
+        date_col: Optional[str] = None,
+        splitting_col: Optional[str] = None,
         cutoff_date=None,
     ):
         """

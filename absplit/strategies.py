@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from typing import Optional
 
 import numpy as np
 
@@ -227,7 +228,7 @@ class ABSplitCost(BaseCostStrategy):
         data_matrix: np.ndarray,
         metric_weights: np.ndarray,
         splits: list,
-        strata_matrix: np.ndarray = None,
+        strata_matrix: Optional[np.ndarray] = None,
         stratification_penalty: float = 0.0,
         size_penalty: float = 0.0,
         sum_penalty: float = 0.0,

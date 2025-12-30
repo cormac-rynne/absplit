@@ -1,6 +1,7 @@
 import math
 import random
 from abc import ABC, abstractmethod
+from typing import Optional
 
 import numpy as np
 import pygad
@@ -26,7 +27,11 @@ class BaseOptimizer(ABC):
 
     @abstractmethod
     def run(
-        self, strategy: BaseCostStrategy, vector_length: int, num_variants: int, initial_population: np.ndarray = None
+        self,
+        strategy: BaseCostStrategy,
+        vector_length: int,
+        num_variants: int,
+        initial_population: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """
         Executes the optimization.
@@ -74,7 +79,11 @@ class PyGADOptimizer(BaseOptimizer):
         self.ga_instance = None
 
     def run(
-        self, strategy: BaseCostStrategy, vector_length: int, num_variants: int, initial_population: np.ndarray = None
+        self,
+        strategy: BaseCostStrategy,
+        vector_length: int,
+        num_variants: int,
+        initial_population: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         if vector_length < 2:
             logger.warning("Vector length < 2, skipping optimization.")
@@ -149,7 +158,11 @@ class SimulatedAnnealingOptimizer(BaseOptimizer):
         self.cost_history = []
 
     def run(
-        self, strategy: BaseCostStrategy, vector_length: int, num_variants: int, initial_population: np.ndarray = None
+        self,
+        strategy: BaseCostStrategy,
+        vector_length: int,
+        num_variants: int,
+        initial_population: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         logger.info("Starting Simulated Annealing...")
 
