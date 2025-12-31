@@ -79,7 +79,7 @@ class ColumnValidator(Transformer):
 
 
 class DateHandler(Transformer):
-    def __init__(self, date_col: str | None, cutoff_date: Optional[str] = None):
+    def __init__(self, date_col: Optional[str] = None, cutoff_date: Optional[str] = None):
         self.date_col = date_col
         self.cutoff_date = pd.to_datetime(cutoff_date) if cutoff_date else None
 
@@ -119,7 +119,11 @@ class MetricScaler(Transformer):
 
 class TimeseriesUnstacker(Transformer):
     def __init__(
-        self, splitting_col: str, date_col: str | None, metrics: Union[str, List[str]], missing_strategy: str = "ffill"
+        self,
+        splitting_col: str,
+        date_col: Optional[str],
+        metrics: Union[str, List[str]],
+        missing_strategy: str = "ffill",
     ):
         self.splitting_col = splitting_col
         self.date_col = date_col

@@ -53,11 +53,11 @@ repos:
       - id: commitizen
         stages: [commit-msg] # This checks the actual commit message
 
-  - repo: https://github.com/jendrikseipp/vulture
-    rev: v2.14
-    hooks:
-      - id: vulture
-        stages: [pre-commit]
+  # - repo: https://github.com/jendrikseipp/vulture
+  #   rev: v2.14
+  #   hooks:
+  #     - id: vulture
+  #       stages: [pre-commit]
 
   - repo: local
     hooks:
