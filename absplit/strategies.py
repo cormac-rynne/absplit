@@ -305,7 +305,7 @@ class ABSplitCost(BaseCostStrategy):
         if self.use_strat:
             norm_strat = (raw_strat / self.base_strat) * self.strat_penalty
 
-        return norm_mse + norm_size + norm_sum + norm_strat
+        return float(norm_mse + norm_size + norm_sum + norm_strat)
 
 
 class MatchCost(BaseCostStrategy):

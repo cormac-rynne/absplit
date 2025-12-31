@@ -1,11 +1,11 @@
 # absplit/absplit.py
-from typing import Any, List, Optional, Type
+from typing import Any, List, Optional, Type, Union
 
 import numpy as np
 import pandas as pd
 
 from absplit import log
-from absplit.data import DataPipeline, align_datasets
+from absplit.data import Pipeline, align_datasets, create_standard_pipeline
 from absplit.optimiser import BaseOptimizer, PyGADOptimizer
 from absplit.result import MatchResult, SplitResult
 from absplit.strategies import ABSplitCost, MatchCost
@@ -27,7 +27,7 @@ class SplitBase:
         date_col: Optional[str] = None,
         optimizer: Optional[BaseOptimizer] = None,
         cost_strategy_cls: Optional[Type[Any]] = None,
-        pipeline: Optional[DataPipeline] = None,
+        pipeline: Optional[Pipeline] = None,
         metric_weights: Optional[dict] = None,
         ga_params: Optional[dict] = None,
         seed: Optional[int] = None,
@@ -35,7 +35,7 @@ class SplitBase:
     ):
 
         self.df = df
-        self.metrics = metrics if isinstance(metrics, list) else [metrics]
+        self.metrics: Union[str, List[str]] = metrics if isinstance(metrics, list) else [metrics]
         self.splitting = splitting
         self.date_col = date_col
         self.metric_weights = metric_weights or {}
@@ -53,7 +53,6 @@ class SplitBase:
             ga_params = ga_params or {}
             if self.seed is not None and "random_seed" not in ga_params:
                 ga_params["random_seed"] = self.seed
-
             # Default to PyGAD
             self._optimizer = PyGADOptimizer(**ga_params)
 
@@ -90,9 +89,10 @@ class ABSplit(SplitBase):
         stratification_penalty: float = 0.0,  # <--- NEW
         size_penalty=0.0,
         sum_penalty=0.0,
+        pipeline: Optional[Pipeline] = None,
         **kwargs,
     ):
-        super().__init__(**kwargs)
+        super().__init__(pipeline=pipeline, **kwargs)
         self.splits = splits
         self.stratify_by = stratify_by
         self.stratification_penalty = stratification_penalty
@@ -107,22 +107,25 @@ class ABSplit(SplitBase):
             raise ValueError("Input DataFrame `df` cannot be None for ABSplit.")
 
         # 1. Pipeline Setup
-        if self._injected_pipeline:
+        if self._pipeline:
+            pass
+        elif self._injected_pipeline:
             self._pipeline = self._injected_pipeline
         else:
-            self._pipeline = DataPipeline(
+            # CHANGE: Use factory instead of class constructor
+            self._pipeline = create_standard_pipeline(
                 metrics=self.metrics,
                 splitting_col=self.splitting,
                 date_col=self.date_col,
-                splits=self.splits,  # <--- Pass splits
-                seeding_size=self.n_seeds,  # <--- Pass size
-                stratify_by=self.stratify_by,  # <--- Pass it in
+                splits=self.splits,
+                seeding_size=self.n_seeds,
+                stratify_by=self.stratify_by,
                 seed=self.seed,
                 **self.pipeline_kwargs,
             )
 
         # Transform data
-        data_bundle = self._pipeline.fit_transform(self.df)
+        data_bundle = self._pipeline(self.df)
         matrix = data_bundle["matrix"]
         strata_matrix = data_bundle.get("strata_matrix")
         initial_pop = data_bundle.get("initial_population")
@@ -161,6 +164,9 @@ class ABSplit(SplitBase):
             cutoff_date=self.pipeline_kwargs.get("cutoff_date"),
         )
 
+    def __call__(self) -> SplitResult:
+        return self.run()
+
 
 class Match(SplitBase):
     """
@@ -184,31 +190,30 @@ class Match(SplitBase):
         # 1. Align Dates
         pop_df, samp_df = align_datasets(self.df_pop, self.df_sample, self.date_col)
 
-        # 2. Pipeline Setup
-        # Match requires strict coordination between Pop and Sample pipelines.
-        # We explicitly construct them here rather than using injected instances.
-
-        self._pipeline = DataPipeline(
+        # CHANGE 1: Use Factory
+        self._pipeline = create_standard_pipeline(
             metrics=self.metrics, splitting_col=self.splitting, date_col=self.date_col, **self.pipeline_kwargs
         )
-        pop_dict = self._pipeline.fit_transform(pop_df)
+        pop_dict = self._pipeline(pop_df)
         pop_matrix = pop_dict["matrix"]
 
-        # Share scaler with sample pipeline
-        scaler = None
-        for step in self._pipeline.steps:
-            if hasattr(step, "scaler"):
-                scaler = step.scaler
-                break
+        # CHANGE 2: Extract Scaler cleanly using the name
+        # We know the standard pipeline names the step 'scaler'
+        try:
+            scaler_step = self._pipeline.get_step("scaler")
+            scaler = getattr(scaler_step, "scaler", None)
+        except KeyError:
+            scaler = None  # Scaler might not exist if scale=False
 
-        sample_pipeline = DataPipeline(
+        # CHANGE 3: Pass scaler to sample pipeline factory
+        sample_pipeline = create_standard_pipeline(
             metrics=self.metrics,
             splitting_col=self.splitting,
             date_col=self.date_col,
-            scaler=scaler,
+            scaler=scaler,  # <--- Injected here
             **self.pipeline_kwargs,
         )
-        samp_dict = sample_pipeline.fit_transform(samp_df)
+        samp_dict = sample_pipeline(samp_df)
         samp_matrix = samp_dict["matrix"]
 
         # 3. Cost Strategy Setup

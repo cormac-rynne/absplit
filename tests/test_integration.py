@@ -245,8 +245,10 @@ class TestReproducibility:
             ga_params=ga_params,
             seed=seed,
         )
-        ab_lhs_1.run()
-        init_pop_1 = ab_lhs_1._pipeline.context.initial_population
+        ab_lhs_1()
+        assert ab_lhs_1._pipeline is not None
+        assert ab_lhs_1._pipeline.state is not None
+        init_pop_1 = ab_lhs_1._pipeline.state.get("initial_population")
 
         # Run B
         ab_lhs_2 = ABSplit(
@@ -258,8 +260,10 @@ class TestReproducibility:
             ga_params=ga_params,
             seed=seed,
         )
-        ab_lhs_2.run()
-        init_pop_2 = ab_lhs_2._pipeline.context.initial_population
+        ab_lhs_2()
+        assert ab_lhs_2._pipeline is not None
+        assert ab_lhs_2._pipeline.state is not None
+        init_pop_2 = ab_lhs_2._pipeline.state.get("initial_population")
 
         # Assertions
         assert init_pop_1 is not None
@@ -417,11 +421,13 @@ class TestSplittingLogic:
 
         # Get count of the large group (Bin 0)
         # Note: distributions index is string "0", "1"
-        pct_0 = dist.loc["0", "pct"]
+        # Safely extract a scalar value and coerce to float using pandas to avoid .item() issues
+        raw_pct = dist.at["0", "pct"] if ("0" in dist.index and "pct" in dist.columns) else dist.loc["0", "pct"]
+        pct_0 = float(pd.to_numeric(raw_pct, errors="raise"))
 
         # Should be significantly larger than 0.5
         # We assume GA found a solution close to 0.9
-        assert pct_0 > 0.75, f"Expected dominant group > 0.75, got {pct_0}"
+        assert pct_0 > 0.75, f"Expected dominant group > 0.75, got {pct_0:.2f}"
 
     def test_impossible_split_fallback(self, basic_df):
         """
@@ -490,7 +496,9 @@ class TestPipelineRobustness:
 
         # 3. Validation
         # The internal matrix should be shape (2 ids, 1 metric, 3 days)
-        matrix = ab._pipeline.context.matrix
+        assert ab._pipeline is not None
+        assert ab._pipeline.state is not None
+        matrix = ab._pipeline.state.matrix
         assert matrix.shape == (1, 2, 3)
 
         # Ensure no NaNs passed to JIT
@@ -519,7 +527,9 @@ class TestPipelineRobustness:
 
         # 1. Check Matrix Integrity
         # The scaler should have converted the invariant column to 0s, not NaNs
-        matrix = ab._pipeline.context.matrix
+        assert ab._pipeline is not None
+        assert ab._pipeline.state is not None
+        matrix = ab._pipeline.state.matrix
         assert not np.isnan(matrix).any(), "Scaler produced NaNs for invariant metric"
 
         # 2. Check Run Completion
@@ -554,7 +564,9 @@ class TestPipelineRobustness:
         # Check the matrix dimension in the pipeline context
         # It should correspond to 6 days (start to cutoff inclusive)
         # basic_df dates are daily
-        matrix = ab._pipeline.context.matrix
+        assert ab._pipeline is not None
+        assert ab._pipeline.state is not None
+        matrix = ab._pipeline.state.matrix
         n_time_points = matrix.shape[2]
 
         # Should be significantly less than original 15
@@ -588,7 +600,9 @@ class TestStratificationEdgeCases:
         _ = ab.run()
 
         # Check that we actually got some strata columns
-        strata_matrix = ab._pipeline.context.strata_matrix
+        assert ab._pipeline is not None
+        assert ab._pipeline.state is not None
+        strata_matrix = ab._pipeline.state.strata_matrix
         assert strata_matrix is not None
         assert strata_matrix.shape[1] > 0
 

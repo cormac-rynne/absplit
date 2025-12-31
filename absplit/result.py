@@ -1,6 +1,6 @@
 # absplit/result.py
 from itertools import combinations
-from typing import Optional
+from typing import List, Optional, Union
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -23,7 +23,7 @@ class SplitResult:
         original_df: pd.DataFrame,
         solution_vector: np.ndarray,
         preprocessor,
-        metrics: list,
+        metrics: Union[List[str], str],
         date_col: Optional[str] = None,
         splitting_col: Optional[str] = None,
         cutoff_date=None,
