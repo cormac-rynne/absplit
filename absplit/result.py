@@ -28,36 +28,24 @@ class SplitResult:
         splitting_col: Optional[str] = None,
         cutoff_date=None,
     ):
-        """
-        Args:
-            original_df (pd.DataFrame): The source data.
-            solution_vector (np.ndarray): The 1D array of bin assignments (from Optimizer).
-            preprocessor (DataPreprocessor): The pipeline instance (used for mapping IDs).
-            metrics (list): List of metric column names.
-            date_col (str): Date column name.
-            splitting_col (str): ID column name.
-            cutoff_date (str/datetime): Optional cutoff for validation metrics.
-        """
         self._df_raw = original_df
         self._solution = solution_vector
         self._preprocessor = preprocessor
-        self._metrics = metrics
+        self._metrics = metrics if isinstance(metrics, list) else [metrics]
         self._date_col = date_col
         self._splitting_col = splitting_col
         self._cutoff_date = pd.to_datetime(cutoff_date) if cutoff_date else None
 
-        # Lazy caches (computed only when requested)
+        # Lazy caches
         self._results_df = None
         self._agg_df = None
-        self._rmse = None
-        self._mape = None
         self._distributions = None
+        # Cache metric dataframes
+        self._scores_cache = {}
 
     @property
     def results(self) -> pd.DataFrame:
-        """
-        Returns the original DataFrame with a new 'bin' column attached.
-        """
+        """Returns the original DataFrame with a new 'bin' column attached."""
         if self._results_df is None:
             # 1. Map vector [0, 1, 0] back to IDs [ID1: 0, ID2: 1]
             mapping_df = self._preprocessor.map_solution(self._solution)
@@ -67,15 +55,13 @@ class SplitResult:
                 mapping_df,
                 left_on=self._splitting_col,
                 right_index=True,
-                how="inner",  # Only keep items that were in the optimization
+                how="inner",
             )
         return self._results_df
 
     @property
     def aggregations(self) -> pd.DataFrame:
-        """
-        Returns metrics aggregated by Date and Bin.
-        """
+        """Returns metrics aggregated by Date and Bin."""
         if self._agg_df is None:
             df = self.results
             group_cols = ["bin"]
@@ -87,9 +73,7 @@ class SplitResult:
 
     @property
     def distributions(self) -> pd.DataFrame:
-        """
-        Returns the count and percentage of population in each bin.
-        """
+        """Returns the count and percentage of population in each bin."""
         if self._distributions is None:
             df_dist = self.results[[self._splitting_col, "bin"]].drop_duplicates()
             counts = df_dist["bin"].value_counts().to_frame("count")
@@ -97,49 +81,109 @@ class SplitResult:
             self._distributions = counts.sort_index()
         return self._distributions
 
+    # --- Score Properties ---
+
     @property
     def rmse(self) -> pd.DataFrame:
-        """
-        Calculates Root Mean Squared Error between bins for all metrics.
-        If cutoff_date was provided, calculation is restricted to the validation period.
-        """
-        if self._rmse is None:
-            self._rmse = self._calculate_pairwise_score(func=lambda x, y: np.sqrt(np.mean((x - y) ** 2)))
-        return self._rmse
+        """RMSE for the Test period (if cutoff exists) or All (if not)."""
+        period = "test" if self._cutoff_date else "all"
+        return self._get_score("rmse", period)
+
+    @property
+    def rmse_train(self) -> pd.DataFrame:
+        """RMSE for the Training period (<= cutoff)."""
+        return self._get_score("rmse", "train")
+
+    @property
+    def rmse_test(self) -> pd.DataFrame:
+        """RMSE for the Validation period (> cutoff)."""
+        return self._get_score("rmse", "test")
 
     @property
     def mape(self) -> pd.DataFrame:
-        """
-        Calculates Mean Absolute Percentage Error between bins.
-        """
-        if self._mape is None:
-            self._mape = self._calculate_pairwise_score(
-                func=lambda x, y: np.mean(np.abs((x - y) / (x + 1e-9)))  # Add epsilon
-            )
-        return self._mape
+        """MAPE for the Test period (if cutoff exists) or All (if not)."""
+        period = "test" if self._cutoff_date else "all"
+        return self._get_score("mape", period)
 
-    def _calculate_pairwise_score(self, func) -> pd.DataFrame:
+    @property
+    def mape_train(self) -> pd.DataFrame:
+        """MAPE for the Training period (<= cutoff)."""
+        return self._get_score("mape", "train")
+
+    @property
+    def mape_test(self) -> pd.DataFrame:
+        """MAPE for the Validation period (> cutoff)."""
+        return self._get_score("mape", "test")
+
+    @property
+    def summary(self) -> pd.DataFrame:
         """
-        Helper to calculate pairwise scores (A vs B, A vs C) for each metric.
+        Comparison table of Train vs Test RMSE to check for overfitting/drift.
+        Returns empty DF if no cutoff_date was provided.
+        """
+        if not self._cutoff_date:
+            return pd.DataFrame()
+
+        train = self.rmse_train.rename(columns={"score": "Train RMSE"})
+        test = self.rmse_test.rename(columns={"score": "Test RMSE"})
+
+        # Join and calculate drift
+        summary = train.join(test, how="outer")
+        summary["Diff"] = summary["Test RMSE"] - summary["Train RMSE"]
+        summary["Degradation %"] = (summary["Diff"] / summary["Train RMSE"] * 100).round(2)
+        return summary
+
+    # --- Calculation Logic ---
+
+    def _get_score(self, metric_type: str, period: str) -> pd.DataFrame:
+        """Helper to manage caching of score calculations."""
+        key = f"{metric_type}_{period}"
+        if key not in self._scores_cache:
+            if metric_type == "rmse":
+
+                def rmse(x, y):
+                    return np.sqrt(np.mean((x - y) ** 2))
+
+                func = rmse
+            elif metric_type == "mape":
+
+                def mape(x, y):
+                    return np.mean(np.abs((x - y) / (x + 1e-9)))
+
+                func = mape
+            else:
+                raise ValueError(f"Unknown metric type: {metric_type}")
+
+            self._scores_cache[key] = self._calculate_pairwise_score(func, period)
+        return self._scores_cache[key]
+
+    def _calculate_pairwise_score(self, func, period="all") -> pd.DataFrame:
+        """
+        Calculates pairwise scores (A vs B) for each metric.
+        Period options: 'all', 'train' (<= cutoff), 'test' (> cutoff).
         """
         if not self._date_col:
-            logger.warning("Cannot calculate time-series scores (RMSE/MAPE) without a date_col.")
+            logger.warning("Cannot calculate time-series scores without a date_col.")
             return pd.DataFrame()
 
         df_agg = self.aggregations.copy()
 
-        # Filter for validation period if cutoff exists
+        # Filter based on period
         if self._cutoff_date:
-            df_agg = df_agg[df_agg[self._date_col] > self._cutoff_date]
+            if period == "train":
+                df_agg = df_agg[df_agg[self._date_col] <= self._cutoff_date]
+            elif period == "test":
+                df_agg = df_agg[df_agg[self._date_col] > self._cutoff_date]
 
-        # Pivot to wide format: Index=Date, Columns=Bin, Values=Metrics
-        # We process one metric at a time to keep it simple
+        if df_agg.empty:
+            logger.warning(f"No data found for period '{period}' (Check your cutoff dates).")
+            return pd.DataFrame()
+
         scores = {}
         bins = df_agg["bin"].unique()
         bin_pairs = list(combinations(bins, 2))
 
         for metric in self._metrics:
-            # Pivot specific metric
             pivot = df_agg.pivot(index=self._date_col, columns="bin", values=metric)
 
             for bin_a, bin_b in bin_pairs:
@@ -150,12 +194,12 @@ class SplitResult:
                 except KeyError:
                     pass
 
-        # Return as a clean DataFrame
         return pd.DataFrame.from_dict(scores, orient="index", columns=["score"])
 
     def visualise(self):
         """
-        Plots the metrics over time (or total bars) for the generated bins.
+        Plots the metrics over time.
+        Highlights the 'Training' vs 'Validation' (Post-Cutoff) periods.
         """
         df_vis = self.aggregations
 
@@ -175,17 +219,27 @@ class SplitResult:
                 # Time Series Plot
                 sns.lineplot(data=df_vis, x=self._date_col, y=metric, hue="bin", ax=ax, palette="Dark2")
 
-                # Draw Cutoff Line
+                # Cutoff Visualization
                 if self._cutoff_date:
-                    ax.axvline(self._cutoff_date, color="red", linestyle="--", alpha=0.7, label="Cutoff")
+                    # 1. Vertical Line
+                    ax.axvline(self._cutoff_date, color="red", linestyle="--", alpha=0.8, label="Cutoff")
+
+                    # 2. Shaded Region (Validation/Future)
+                    # Handle case where plot might not extend past cutoff
+                    max_date = df_vis[self._date_col].max()
+                    if max_date > self._cutoff_date:
+                        ax.axvspan(self._cutoff_date, max_date, color="gray", alpha=0.15, label="Validation (Test)")
+
                 ax.set_ylim(0)
-                ax.grid()
             else:
                 # Bar Plot (Static)
                 sns.barplot(data=df_vis, x="bin", y=metric, ax=ax, palette="Dark2")
 
             ax.set_title(metric.title())
-            ax.legend()
+            if i == 0:  # Only legend on first plot to save space
+                ax.legend()
+            else:
+                ax.legend().remove()
 
         plt.tight_layout()
         plt.show()

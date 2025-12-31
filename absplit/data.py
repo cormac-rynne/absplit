@@ -119,7 +119,7 @@ class MetricScaler(Transformer):
 
 class TimeseriesUnstacker(Transformer):
     def __init__(
-        self, splitting_col: str, date_col: str | None, metrics: Union[str, List[str]], missing_strategy: str = "median"
+        self, splitting_col: str, date_col: str | None, metrics: Union[str, List[str]], missing_strategy: str = "ffill"
     ):
         self.splitting_col = splitting_col
         self.date_col = date_col
@@ -159,6 +159,10 @@ class TimeseriesUnstacker(Transformer):
             return df.fillna(0)
         if self.missing_strategy == "median":
             return df.fillna(df.median())
+        if self.missing_strategy == "ffill":
+            # Group by Metric (level=0) and fill across dates (axis=1)
+            # This prevents values from Metric A bleeding into Metric B
+            return df.groupby(level=0, axis=1).ffill()
         raise ValueError(f"Unknown missing strategy: {self.missing_strategy}")
 
 
