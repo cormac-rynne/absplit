@@ -1,3 +1,4 @@
+# absplit/absplit.py
 from typing import Any, List, Optional, Type
 
 import numpy as np

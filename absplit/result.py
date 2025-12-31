@@ -1,3 +1,4 @@
+# absplit/result.py
 from itertools import combinations
 from typing import Optional
 
