@@ -5,7 +5,7 @@ import sys
 
 def get_logger(name):
     dir = os.path.dirname(__file__)
-    log_flag = os.path.join(dir, 'log_flag')
+    log_flag = os.path.join(dir, "log_flag")
     log_level = logging.CRITICAL
     if os.path.exists(log_flag):
         log_level = logging.DEBUG
@@ -21,7 +21,7 @@ def get_logger(name):
     stdout_hdlr.setLevel(logging.DEBUG)
 
     # Create a formatter
-    formatter = logging.Formatter('[%(asctime)s] - %(name)s - %(levelname)s - %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+    formatter = logging.Formatter("[%(asctime)s] - %(name)s - %(levelname)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 
     # Add formatter to console handler
     stdout_hdlr.setFormatter(formatter)

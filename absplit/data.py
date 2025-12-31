@@ -1,305 +1,444 @@
-from absplit.param import ParamMixin
-import pandas as pd
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any, List, Optional
+
 import numpy as np
+import pandas as pd
 from sklearn import preprocessing
+
 from absplit import log
+
+# Try importing scipy for LHS, handle gracefully if missing
+try:
+    from scipy.stats import qmc
+
+    HAS_SCIPY = True
+except ImportError:
+    HAS_SCIPY = False
 
 logger = log.get_logger(__name__)
 
+# --- Data Structures ---
 
-class Data(ParamMixin):
-    """Takes population data and manages all the transformations necessary to use it in the genetic algorithm.
 
-    Processes:
-        1) Run checks - Date checks and datatype checks
-        2) Set indexes as all non-metric columns
-        3) Scale data (if required)
-            So that metrics are weighted more fairly against each other if they're of different scales
-        4) Apply cutoff filter (if requireid)
-        5) Unstack data by time periods (if required)
-        6) Extract metadata needed for 3D transformation
-            Final output shape needed of dimensions (number of metrics, size of population, number of time periods)
-
-    Attributes:
-        _df_stacked (pd.DataFrame): Data input from user, indexed on non-metric columns
-        _pre_fit_scaler (object): Scaling object
-        remainder_cols (list): Identifies any columns not specified by the user
-        _df_unstacked (pd.DataFrame): Data input from user, unstacked by time periods
-        _df_index (pd.DataFrame): Empty index from _df_unstacked
-        num_metrics (int): Number of metrics specified
-        time_periods (int): Number of time periods in data
-        pop_size (int): Size of population that is getting split/matched
-        splitting_values (np.array): IDs of each member of the population being split
-        reshape_tup (tuple): Tuple of ints, representing 3D array dimensions
-
-    Properties:
-        stacked (pd.DataFrame): Data as entered, but indexed
-        unstacked (pd.DataFrame): Data scaled (if required) and unstacked by time period (if required)
-        index (pd.DataFrame): Empty index from unstacked dataframe
-        matrix (np.array): 3D matrix of transformed data
-
-    Methods:
-        _check_columns_object(): Prints warning if any remainder columns are of type object
-        _extract_metadata(): Extracts metadata of dataframe dimensions
-        _set_indexes(): Sets indexes for data passed
-        _unstack(): Unstacks data by time periods (if applicable)
-        _scale(): Scales the metrics
-        filter(index): Uses index to filter dataframe
-        assign(solution): Maps solution (binary numpy array) to unstacked dataframe index
+@dataclass
+class PipelineContext:
+    """
+    Type-safe container for data moving through the pipeline.
+    Replaces the unstructured 'context' dictionary.
     """
 
-    def __init__(self, df, scaler=None, scale=True, cutoff_date=None, missing_dates='median', **kwargs):
-        """Initializes the class and sets the attributes
+    df: pd.DataFrame
+    # configuration
+    metrics: List[str] = field(default_factory=list)
+    date_col: Optional[str] = None
+    splitting_col: Optional[str] = None
 
-        Args:
-            df (pd.DataFrame): Dataframe to process
-            scaler (object, optional): Scaling function object. Default None
-            scale (bool, optional): To apply scaling to data or not. Default True
-            cutoff_date (str, optional): Max date to apply fitting to.
-            missing_dates (str, optional): Config for what to do with missing dates
-            **kwargs: Additional keyword arguments
+    # artifacts
+    scaler: Optional[Any] = None
+    processed_df: Optional[pd.DataFrame] = None
+    matrix: Optional[np.ndarray] = None
+    strata_matrix: Optional[np.ndarray] = None
+    strata_cols: List[str] = field(default_factory=list)
+    index_map: Optional[pd.DataFrame] = None
+    initial_population: Optional[np.ndarray] = None
+
+
+# --- Abstract Base Classes ---
+
+
+class BaseTransformer(ABC):
+    """
+    Interface for data transformation steps.
+    """
+
+    @abstractmethod
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
         """
-        super().__init__(**kwargs)
-        self._df_stacked = df
-        self._pre_fit_scaler = scaler
-        self._scaler_flag = scale
-        self._cutoff_date = pd.to_datetime(cutoff_date)
-        self._missing_dates = missing_dates
-        self.remainder_cols = [x for x in self._df_stacked.columns if x not in self.all_spec_columns]
-        self._df_unstacked = None
-        self._df_index = None
-        self.num_metrics = None
-        self.time_periods = None
-        self.pop_size = None
-        self.splitting_values = None
-        self.reshape_tup = None
-
-        logger.debug(f'stacked shape: {self._df_stacked.shape}, scale: {self._scaler_flag}, '
-                     f'cutoff_date: {self._cutoff_date}')
-        logger.debug(f'Remainder: {self.remainder_cols}, dim_spec: {self.dim_spec_columns}, metric:{self.metrics}')
-
-        self._check_columns_object()
-        self._check_dates()
-        self._set_indexes()
-        self._df_unstacked = self._df_stacked.copy()
-        self._scale()
-        self._cutoff_filter()
-        self._unstack()
-
-        # Extract unstacked index
-        self._df_index = pd.DataFrame(index=self._df_unstacked.index)
-        self._extract_metadata()
-
-        logger.debug(f'unstacked shape: {self._df_unstacked.shape}, reshape dims: {self.reshape_tup}, '
-                     f'population count: {self.pop_size}')
-
-    def _check_dates(self):
-        """Checks the cutoff date against the maximum and minimum date values of a DataFrame.
-
-        This method verifies that the cutoff date provided is within the date range of the DataFrame,
-        i.e., it is not before the earliest date or after the latest date in the data.
-
-        Raises:
-            ValueError: If the `cutoff_date` is not within the range of dates in the DataFrame.
+        Takes a context object, modifies it, and returns it.
         """
-        # Transformations
-        if self.date_col and self._cutoff_date:
-            self._df_stacked[self.date_col] = pd.to_datetime(self._df_stacked[self.date_col])
-            max_date = self._df_stacked[self.date_col].max()
-            min_date = self._df_stacked[self.date_col].min()
-            logger.debug(f'Max date: {max_date}')
-            if (self._cutoff_date > max_date) | (self._cutoff_date < min_date):
-                raise ValueError(f'Arg `cutoff_date` ({self._cutoff_date}) is outside of maximum ({max_date}) and '
-                                 f'miniumum ({min_date}) values')
+        pass
 
-    def _check_columns_object(self):
-        """Prints warning if any remainder columns (i.e. any columns that are in dataframe which are not passed
-         in the kwargs, are not of type object
 
-        Returns:
-            None
-        """
-        for col in self.remainder_cols:
-            dtype = self._df_stacked[col].dtype
-            if not dtype == 'object':
-                print(f'Column \'{col}\' will be treated as a variable to split on. Normally additional splitting'
-                      f'columns are of type object, this is type {dtype}, this could cause problems in splitting. '
-                      'Please check your kwargs are correct and remove any metrics you dont intend on splitting on.')
+# --- Concrete Transformers ---
 
-    def _set_indexes(self):
-        """Sets indexes for the dataframe passed.
 
-        If user passes dataframe with a column which is not specified by one of the input
-        args (date_col, split_by etc) then it is considered a remainder col.
+class ColumnValidator(BaseTransformer):
+    """Ensures all required columns exist in the DataFrame."""
 
-        This is indexed because it is assumed this is important for unique identification.
-        For example if users wants to split all counties in the US, they will also need to pass
-        the state name as some county names will be duplicates. Even though this column isn't
-        specified as an argument, it is still relevant.
-        """
+    def __init__(self, required_cols):
+        self.required_cols = [c for c in required_cols if c]  # filter Nones
 
-        columns = self.remainder_cols + self.dim_spec_columns  # Specifies order of columns
-        logger.debug(f'Indexes set: {columns}')
-        self._df_stacked = self._df_stacked.set_index(columns).sort_index()
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
+        missing = [c for c in self.required_cols if c not in ctx.df.columns]
+        if missing:
+            raise ValueError(f"Input DataFrame missing required columns: {missing}")
+        return ctx
 
-    def _scale(self):
-        """Standardise all metrics so all metrics weighted as equally as possible
 
-        Returns:
-            pd.DataFrame
-        """
+class DateHandler(BaseTransformer):
+    """Converts date column to datetime and filters by cutoff."""
 
-        if self._pre_fit_scaler:
-            scaler = self._pre_fit_scaler
-            logger.debug(f'Prefit scaler')
+    def __init__(self, date_col, cutoff_date=None):
+        self.date_col = date_col
+        self.cutoff_date = pd.to_datetime(cutoff_date) if cutoff_date else None
+
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
+        if not self.date_col:
+            return ctx
+
+        df = ctx.df
+        df[self.date_col] = pd.to_datetime(df[self.date_col])
+
+        if self.cutoff_date:
+            logger.debug(f"Filtering data <= {self.cutoff_date}")
+            df = df[df[self.date_col] <= self.cutoff_date]
+            if df.empty:
+                raise ValueError(f"Cutoff date {self.cutoff_date} resulted in empty DataFrame.")
+
+        ctx.df = df
+        return ctx
+
+
+class MetricScaler(BaseTransformer):
+    """
+    Scales metric columns using MinMax scaling.
+    Accepts an external scaler to allow aligning Sample data to Population data.
+    """
+
+    def __init__(self, metrics, scaler=None, scale_flag=True):
+        self.metrics = metrics
+        self.scaler = scaler
+        self.scale_flag = scale_flag
+
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
+        if not self.scale_flag:
+            return ctx
+
+        # Ensure columns selection is always a list so pandas returns a DataFrame (2D) not a Series (1D)
+        cols = self.metrics if isinstance(self.metrics, list) else [self.metrics]
+
+        # If no scaler provided, create one. Otherwise use the injected one.
+        if self.scaler is None:
+            self.scaler = preprocessing.MinMaxScaler()
+            # Fit and transform using a 2D matrix-like object
+            ctx.df[cols] = self.scaler.fit_transform(ctx.df[cols])
         else:
-            scaler = preprocessing.MinMaxScaler()
-            scaler.fit(self._df_stacked[self.metrics])
+            # Transform only (using pre-fitted statistics)
+            ctx.df[cols] = self.scaler.transform(ctx.df[cols])
 
-        self._df_unstacked = self._df_stacked.copy()
-        if self._scaler_flag:
-            self._df_unstacked[self.metrics] = scaler.transform(self._df_stacked[self.metrics])
-            logger.debug(f'Scaled')
+        ctx.scaler = self.scaler
+        return ctx
+
+
+class TimeseriesUnstacker(BaseTransformer):
+    """
+    Pivots the DataFrame into the format required for 3D matrix conversion.
+    """
+
+    def __init__(self, splitting_col, date_col, metrics, missing_strategy="median"):
+        self.splitting_col = splitting_col
+        self.date_col = date_col
+        self.metrics = metrics
+        self.missing_strategy = missing_strategy
+
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
+        df = ctx.df
+
+        # Ensure metrics is always a list so pandas returns a DataFrame when indexing
+        metrics = self.metrics if isinstance(self.metrics, list) else [self.metrics]
+
+        if self.date_col:
+            # Pivot: Index=ID, Cols=Date, Values=Metrics
+            processed_df = df.pivot_table(
+                index=self.splitting_col, columns=self.date_col, values=metrics, aggfunc="sum"
+            )
+            processed_df = processed_df.sort_index(axis=1)
         else:
-            logger.debug(f'Not scaled')
+            # Static Case
+            processed_df = df.set_index(self.splitting_col)[metrics]
+            # Coerce Series -> DataFrame to keep a consistent DataFrame type
+            if isinstance(processed_df, pd.Series):
+                processed_df = processed_df.to_frame()
+            processed_df.columns = pd.MultiIndex.from_product([processed_df.columns, [0]])
 
-    def _cutoff_filter(self):
-        """Applies a cutoff filter to the DataFrame based on a specified cutoff date.
+        processed_df = self._handle_missing(processed_df)
 
-        This method filters out the rows from the DataFrame (`_df_unstacked`) whose date is greater than
-        the specified cutoff date (`_cutoff_date`). The filtering is done only if both `date_col` attribute
-        and `_cutoff_date` are set. It assumes that the DataFrame's index includes a level with dates.
-        """
-        if self.date_col and self._cutoff_date:
-            logger.debug(f'Unstack cutoff: {self._cutoff_date}')
-            self._df_unstacked = self._df_unstacked[
-                self._df_unstacked.index.get_level_values(self.date_col) <= pd.to_datetime(self._cutoff_date)
-            ]
+        ctx.processed_df = processed_df
+        ctx.index_map = pd.DataFrame(index=processed_df.index)
+        return ctx
 
-    def _unstack(self):
-        """Unstack date column if date columns is passed, filters on any cutoff dates, runs checks
+    def _handle_missing(self, df):
+        if df.isna().sum().sum() == 0:
+            return df
 
-        Returns:
-            pd.DataFrame
-        """
-        df_unstacked = self._df_unstacked
-        logger.debug(f'Stacked shape: {df_unstacked.shape}')
-
-        if self.date_col is None:
-            self._df_unstacked = df_unstacked
-            if self._df_unstacked.isna().sum().sum() > 0:
-                raise ValueError('Dataframe contains NaNs, please remove or replace and run again')
+        if self.missing_strategy == "drop_dates":
+            return df.dropna(axis=1)
+        elif self.missing_strategy == "drop_population":
+            return df.dropna(axis=0)
+        elif self.missing_strategy == "0":
+            return df.fillna(0)
+        elif self.missing_strategy == "median":
+            return df.fillna(df.median())
         else:
-            self._df_unstacked = df_unstacked.unstack(self.date_col)
-            self._run_timeseries_checks()
+            raise ValueError(f"Unknown missing strategy: {self.missing_strategy}")
 
-        logger.debug(f'Unstacked shape: {self._df_unstacked.shape}')
 
-    def _run_timeseries_checks(self):
-        """Performs time series checks on the DataFrame (`_df_unstacked`), applying specific strategies to handle
-        missing data.
+class MatrixReshaper(BaseTransformer):
+    """Converts the unstacked DataFrame into the final 3D Numpy Array."""
 
-        Depending on the method specified in `_missing_dates`, this method either drops dates or population with missing
-        data,  fills missing values with zero, or fills missing values with the median of the DataFrame.
+    def __init__(self, metrics):
+        self.metrics = metrics
 
-        If all dates or population are dropped due to missing data, the function raises an error, suggesting alternative
-        strategies for handling missing data.
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
+        df = ctx.processed_df
 
-        Raises:
-            ValueError: If the `_missing_dates` attribute is not set to 'drop_dates', 'drop_population', '0', or 'median'.
-            ValueError: If all population or dates have been dropped due to missing data.
-        """
+        # Defensive checks to provide clear errors instead of AttributeErrors
+        if df is None:
+            raise ValueError(
+                "MatrixReshaper requires 'processed_df' to be set; ensure TimeseriesUnstacker ran before this step."
+            )
+        if df.empty:
+            raise ValueError("processed_df is empty; cannot reshape to matrix.")
 
-        missing_values = self._df_unstacked.isna().sum().sum()
-        if missing_values:
-            print(f'{missing_values} NaN values from incomplete dates for population')
-            if self._missing_dates == 'drop_dates':
-                dates = list(str(x) for x in self._df_unstacked.isna().sum(axis=0).index.get_level_values(self.date_col).unique())
-                print(f'Dropping {len(dates)} dates')
-                self._df_unstacked = self._df_unstacked.dropna(axis=1)
-            elif self._missing_dates == 'drop_population':
-                population = list(str(x) for x in self._df_unstacked.isna().sum(axis=1).index.get_level_values(self.splitting).unique())
-                print(f'Dropping {len(population)} dates')
-                self._df_unstacked = self._df_unstacked.dropna(axis=0)
-            elif self._missing_dates == '0' or self._missing_dates == 0:
-                print(f'Filling NaNs 0')
-                self._df_unstacked = self._df_unstacked.fillna(0)
-            elif self._missing_dates == 'median':
-                print(f'Filling NaNs with column median values')
-                self._df_unstacked = self._df_unstacked.fillna(self._df_unstacked.median(numeric_only=True))
+        n_pop = len(df.index)
+
+        # Ensure metrics is always a list for consistent behavior
+        n_metrics = len(self.metrics) if isinstance(self.metrics, list) else 1
+
+        # Validate that columns are compatible with metrics
+        total_cols = df.shape[1]
+        if total_cols % n_metrics != 0:
+            raise ValueError(f"Number of columns ({total_cols}) is not divisible by number of metrics ({n_metrics}).")
+
+        n_time = int(total_cols / n_metrics)
+
+        values = df.values
+        # Reshape to (Population, Metrics, Time) then Transpose to (Metrics, Population, Time)
+        matrix = values.reshape(n_pop, n_metrics, n_time).transpose(1, 0, 2)
+
+        ctx.matrix = matrix
+        logger.debug(f"Matrix shape generated: {matrix.shape}")
+        return ctx
+
+
+class StrataEncoder(BaseTransformer):
+    """Encodes stratification variables."""
+
+    def __init__(self, stratify_by, splitting_col, n_bins=5):
+        self.stratify_by = stratify_by
+        self.splitting_col = splitting_col
+        self.n_bins = n_bins
+
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
+        if not self.stratify_by:
+            return ctx
+
+        if ctx.processed_df is None:
+            raise ValueError("StrataEncoder must run after TimeseriesUnstacker")
+
+        target_index = ctx.processed_df.index
+        df_raw = ctx.df
+
+        # Extract features per ID
+        strata_df = df_raw[[self.splitting_col] + self.stratify_by].drop_duplicates(subset=[self.splitting_col])
+        strata_df = strata_df.set_index(self.splitting_col)
+        aligned_strata = strata_df.reindex(target_index)
+
+        # Binning and Encoding
+        for col in self.stratify_by:
+            series = aligned_strata[col]
+            if pd.api.types.is_numeric_dtype(series):
+                if series.nunique() > self.n_bins + 1:
+                    try:
+                        binned = pd.qcut(series, q=self.n_bins, duplicates="drop").astype(str)
+                        aligned_strata[col] = binned
+                    except ValueError:
+                        aligned_strata[col] = pd.cut(series, bins=self.n_bins).astype(str)
+
+            aligned_strata[col] = aligned_strata[col].fillna("Unknown")
+
+        encoded_df = pd.get_dummies(aligned_strata, columns=self.stratify_by, prefix_sep="|")
+
+        ctx.strata_matrix = encoded_df.values.astype(int)
+        ctx.strata_cols = encoded_df.columns.tolist()
+        return ctx
+
+
+class PopulationSeeder(BaseTransformer):
+    """
+    Generates initial population for GA.
+    Supports:
+    1. Stratified Random Sampling
+    2. Latin Hypercube Sampling (LHS) for better search space coverage.
+    """
+
+    def __init__(self, splits: list, n_samples: int = 20, method: str = "lhs", seed: Optional[int] = None):
+        self.splits = splits
+        self.n_samples = n_samples
+        self.method = method
+        self.seed = seed  # <--- Store it
+
+    def fit_transform(self, ctx: PipelineContext) -> PipelineContext:
+        if ctx.matrix is None:
+            return ctx
+
+        n_pop = ctx.matrix.shape[1]
+
+        # If no strata, we can still use LHS based on random noise
+        # But for now, we follow the pattern that seeding requires some structure
+        if ctx.strata_matrix is None and self.method == "stratified":
+            logger.warning("No strata matrix. Skipping stratified seeding.")
+            return ctx
+
+        logger.info(f"Generating {self.n_samples} seeds using method: {self.method}")
+
+        if self.method == "lhs" and HAS_SCIPY:
+            ctx.initial_population = self._generate_lhs(n_pop)
+        else:
+            if self.method == "lhs" and not HAS_SCIPY:
+                logger.warning("Scipy not found. Falling back to Stratified Sampling.")
+
+            if self.seed is not None:
+                np.random.seed(self.seed)
+
+            # Fallback to Stratified if strata exists, else Random (handled by GA defaults usually)
+            if ctx.strata_matrix is not None:
+                ctx.initial_population = self._generate_stratified(ctx.strata_matrix, n_pop)
             else:
-                raise ValueError('missing_dates arg must be \'drop_dates\', \'drop_population\', \'median\' or \'0\'')
+                logger.warning("Cannot seed population without strata or scipy. Defaulting to random.")
 
-            if self._df_unstacked.shape[0] == 0:
-                raise ValueError('All population dropped because of missing data. Try using missing_dates=\'drop_date\', '
-                                 'missing_dates=\'0\', missing_dates=\'median\'')
-            if self._df_unstacked.shape[1] == 0:
-                raise ValueError('All dates dropped because of missing data. Try using missing_dates=\'drop_population\', '
-                                 'missing_dates=\'0\', missing_dates=\'median\'')
+        return ctx
 
-    def _extract_metadata(self):
-        """Extracts metadata used for 3D transformation from unstacked dataframe, builds transformation tuple
+    def _generate_lhs(self, n_pop: int) -> np.ndarray:
+        # 1. Initialize Sampler
+        sampler = qmc.LatinHypercube(d=n_pop, seed=self.seed)
+        sample = sampler.random(n=self.n_samples)
 
-        Returns:
-            None
-        """
+        # 2. Normalize and create cumulative thresholds
+        splits_norm = np.array(self.splits) / np.sum(self.splits)
+        # We drop the last boundary (1.0) to prevent np.digitize from creating an extra bin
+        cumulative_splits = np.cumsum(splits_norm)[:-1]
 
-        # Extract metadata
-        self.num_metrics = len(self.metrics)
-        self.time_periods = int(self._df_unstacked.shape[1] / self.num_metrics)
-        self.pop_size = self._df_unstacked.shape[0]
-        logger.debug(f'metrics: {self.num_metrics}, time_periods: {self.time_periods}, pop_size: {self.pop_size}')
-        self.splitting_values = self._df_unstacked.index.get_level_values(self.splitting).to_numpy()
-        self.reshape_tup = (self.pop_size, self.num_metrics, self.time_periods)
+        population = np.zeros(sample.shape, dtype=int)
 
-    def filter(self, index):
-        """Takes empty dataframe index 'index' and inner joins on unstacked data to return a filtered version.
+        for i in range(self.n_samples):
+            # By dropping the last 1.0, digitize returns:
+            # 0 if x < cumulative_splits[0]
+            # 1 if x >= cumulative_splits[0] and x < cumulative_splits[1]...
+            population[i] = np.digitize(sample[i], cumulative_splits, right=False)
 
-        Used when splitting out sample and population dataframes from concatenated dataframe when using
-        Match class
+        return population
 
-        Args:
-            index (pd.DataFame): Indexes to filter for
+    def _generate_stratified(self, strata_matrix, n_pop) -> np.ndarray:
+        # Existing stratified logic...
+        # (Copied from previous version for brevity/completeness fallback)
+        population = np.zeros((self.n_samples, n_pop), dtype=int)
+        strata_rows = [tuple(row) for row in strata_matrix]
+        from collections import defaultdict
 
-        Returns:
-            pd.DataFrame
-        """
-        return self._df_unstacked.stack(self.date_col).join(index, how='inner')
+        groups = defaultdict(list)
+        for idx, row_tuple in enumerate(strata_rows):
+            groups[row_tuple].append(idx)
 
-    @property
-    def unstacked(self):
-        return self._df_unstacked
+        splits_arr = np.array(self.splits)
+        props = splits_arr / splits_arr.sum()
+        n_bins = len(self.splits)
 
-    @property
-    def stacked(self):
-        return self._df_stacked
+        for i in range(self.n_samples):
+            sol_vector = np.zeros(n_pop, dtype=int)
+            for _, indices in groups.items():
+                indices = np.array(indices)
+                np.random.shuffle(indices)
+                n_group = len(indices)
+                counts = (props * n_group).astype(int)
+                diff = n_group - counts.sum()
+                if diff > 0:
+                    lucky = np.random.choice(n_bins, size=diff, replace=False)
+                    for b in lucky:
+                        counts[b] += 1
 
-    @property
-    def index(self):
-        return self._df_index
+                current = 0
+                for bin_idx, count in enumerate(counts):
+                    end = current + count
+                    sol_vector[indices[current:end]] = bin_idx
+                    current = end
+            population[i] = sol_vector
+        return population
 
-    @property
-    def matrix(self):
-        """Returns 3D matrix of shape (no_metrics, no_splitting, no_days)
 
-        Returns:
-            np.array
-        """
+# --- The Coordinator ---
 
-        return self._df_unstacked.values.reshape(self.reshape_tup).transpose(1, 0, 2)
 
-    def assign(self, solution):
-        """Assigns genetic algorithm solution (binary numpy array) to dataframe index.
+class DataPipeline:
+    def __init__(
+        self,
+        metrics,
+        splitting_col,
+        splits=[0.5, 0.5],
+        seeding_size=0,
+        date_col=None,
+        scale=True,
+        stratify_by=None,
+        scaler=None,
+        cutoff_date=None,
+        missing_dates="median",
+        seeding_method="lhs",  # New Param
+        seed: Optional[int] = None,
+    ):
+        self.context = PipelineContext(
+            df=pd.DataFrame(),  # Placeholer
+            metrics=metrics if isinstance(metrics, list) else [metrics],
+            splitting_col=splitting_col,
+            date_col=date_col,
+            scaler=scaler,  # Inject external scaler here
+        )
 
-        Returned dataframe is the labelled (with index) solution to the splitting problem.
+        self.stratify_by = stratify_by if isinstance(stratify_by, list) else ([stratify_by] if stratify_by else [])
 
-        Returns:
-            pd.DataFrame
-        """
+        self.steps = [
+            ColumnValidator(required_cols=self.context.metrics + [splitting_col] + ([date_col] if date_col else [])),
+            DateHandler(date_col, cutoff_date),
+            MetricScaler(self.context.metrics, scaler, scale_flag=scale),
+            TimeseriesUnstacker(splitting_col, date_col, self.context.metrics, missing_dates),
+            StrataEncoder(self.stratify_by, splitting_col),
+            MatrixReshaper(self.context.metrics),
+        ]
 
-        if solution is None:
-            solution = np.array([None])
-        df_assigned = self.index.copy()
-        df_assigned.insert(loc=0, column='bin', value=solution.reshape(-1, 1))
-        df_assigned['bin'] = df_assigned['bin'].astype(str)
-        return df_assigned
+        if seeding_size > 0:
+            self.steps.append(PopulationSeeder(splits, n_samples=seeding_size, method=seeding_method, seed=seed))
+
+    def fit_transform(self, df: pd.DataFrame) -> dict:
+        # Load fresh dataframe into context
+        self.context.df = df.copy()
+
+        # Run steps
+        for step in self.steps:
+            self.context = step.fit_transform(self.context)
+
+        # Export results as dict for compatibility with legacy code
+        return {
+            "matrix": self.context.matrix,
+            "strata_matrix": self.context.strata_matrix,
+            "initial_population": self.context.initial_population,
+        }
+
+    def map_solution(self, solution_vector):
+        if self.context.index_map is None:
+            raise ValueError("Pipeline has not been fit yet.")
+        result = self.context.index_map.copy()
+        result.insert(0, "bin", solution_vector)
+        result["bin"] = result["bin"].astype(str)
+        return result
+
+
+# --- Helper ---
+def align_datasets(pop_df, sample_df, date_col):
+    if not date_col:
+        return pop_df, sample_df
+    pop_dates = set(pop_df[date_col].unique())
+    samp_dates = set(sample_df[date_col].unique())
+    common = pop_dates.intersection(samp_dates)
+    if not common:
+        raise ValueError("No common dates between population and sample.")
+    return (pop_df[pop_df[date_col].isin(common)].copy(), sample_df[sample_df[date_col].isin(common)].copy())

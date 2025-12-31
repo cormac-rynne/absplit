@@ -43,11 +43,11 @@ Split your data into matching A/B/n groups
 ## About the project
 ABSplit is a python package that uses a genetic algorithm to generate as equal as possible A/B, A/B/C, or A/B/n test splits.
 
-The project aims to provide a convenient and efficient way for splitting population data into distinct 
+The project aims to provide a convenient and efficient way for splitting population data into distinct
 groups (ABSplit), as well as and finding matching samples that closely resemble a given original sample (Match).
 
 
-Whether you have static population data or time series data, this Python package simplifies the process and allows you to 
+Whether you have static population data or time series data, this Python package simplifies the process and allows you to
 analyze and manipulate your population data.
 
 This covers the following use cases:
@@ -56,14 +56,14 @@ This covers the following use cases:
 
 ### Calculation
 
-ABSplit standardises the population data (so each metric is weighted as equally as possible), then pivots it into a 
-three-dimensional array, by metrics, individuals, and dates. 
+ABSplit standardises the population data (so each metric is weighted as equally as possible), then pivots it into a
+three-dimensional array, by metrics, individuals, and dates.
 
-The selection from the genetic algorithm, along with its inverse, is applied across this array with broadcasting to 
+The selection from the genetic algorithm, along with its inverse, is applied across this array with broadcasting to
 compute the dot products between the selection and the population data.
 
-As a result, aggregated metrics for each group are calculated. The Mean Squared Error is calculated 
-for each metric within the groups and then summed for each metric. The objective of the cost function is to minimize the 
+As a result, aggregated metrics for each group are calculated. The Mean Squared Error is calculated
+for each metric within the groups and then summed for each metric. The objective of the cost function is to minimize the
 overall MSE between these two groups, ensuring the metrics of both groups track each other as similarly across time
 as possible.
 
@@ -87,12 +87,12 @@ pip install absplit
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## Tutorials
-Please see [this colab](https://colab.research.google.com/drive/1gL7dxDJrtVoO5m1mSUWutdr7yas7sZwI?usp=sharing) for 
+Please see [this colab](https://colab.research.google.com/drive/1gL7dxDJrtVoO5m1mSUWutdr7yas7sZwI?usp=sharing) for
 a range of examples on how to use ABSplit and Match
 
 ### Do it yourself
-See [this colab](https://colab.research.google.com/drive/1SlCNnOtN4WCDTSJHsFrZtI7gKcXEl8-C?usp=sharing) to learn how 
-ABSplit works under the hood, and how to build your own group splitting tool using 
+See [this colab](https://colab.research.google.com/drive/1SlCNnOtN4WCDTSJHsFrZtI7gKcXEl8-C?usp=sharing) to learn how
+ABSplit works under the hood, and how to build your own group splitting tool using
 [PyGAD](https://pypi.org/project/pygad/),
 
 
@@ -156,7 +156,7 @@ df_totals = ab.totals         # Total sum of each metric for each group
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## API Reference
-### Absplit 
+### Absplit
 `ABSplit(df, metrics, splitting, date_col=None, ga_params={}, metric_weights={}, splits=[0.5, 0.5], size_penalty=0)`
 
 Splits population into n groups. Mutually exclusive, completely exhaustive
@@ -164,32 +164,32 @@ Splits population into n groups. Mutually exclusive, completely exhaustive
 Arguments:
 * `df` (pd.DataFrame): Dataframe of population to be split
 * `metrics` (str, list): Name of, or list of names of, metric columns in DataFrame to be considered in split
-* `splitting` (str): Name of column that represents individuals in the population that is getting split. For example, if 
+* `splitting` (str): Name of column that represents individuals in the population that is getting split. For example, if
 you wanted to split a dataframe of US counties, this would be the county name column
 * `date_col` (str, optional): Name of column that represents time periods, if applicable. If left empty, it will
 perform a static split, i.e. not across timeseries, (default `None`)
-* `ga_params` (dict, optional): Parameters for the genetic algorithm `pygad.GA` module parameters, see 
+* `ga_params` (dict, optional): Parameters for the genetic algorithm `pygad.GA` module parameters, see
 [here](https://pygad.readthedocs.io/en/latest/README_pygad_ReadTheDocs.html#pygad-ga-class) for arguments you can pass
 (default: `{}`)
 * `splits` (list, optional): How many groups to split into, and relative size of the groups (default: `[0.5, 0.5]`,
 2 groups of equal size)
-* `size_penalty` (float, optional): Penalty weighting for differences in the population count between groups 
+* `size_penalty` (float, optional): Penalty weighting for differences in the population count between groups
 (default: `0`)
 * `sum_penalty` (float, optional): Penalty weighting for the sum of metrics over time. If this is greater than zero,
-it will add a penalty to the cost function that will try and make the sum of each metric the same for each group 
+it will add a penalty to the cost function that will try and make the sum of each metric the same for each group
 (default: `0`)
-* `cutoff_date` (str, optional): Cutoff date between fitting and validation data. For example, if you have data between 
-2023-01-01 and 2023-03-01, and the cutoff date is 2023-02-01, the algorithm will only perform the fit on data between 
+* `cutoff_date` (str, optional): Cutoff date between fitting and validation data. For example, if you have data between
+2023-01-01 and 2023-03-01, and the cutoff date is 2023-02-01, the algorithm will only perform the fit on data between
 2023-01-01 and 2023-02-01. If `None`, it will fit on all available data. If cutoff date is provided, RMSE scores
-  (gotten by using the `ab.rmse` attribute) will only be for validation period (i.e., from 2023-02-01 to end of 
+  (gotten by using the `ab.rmse` attribute) will only be for validation period (i.e., from 2023-02-01 to end of
 timeseries)
 * `missing_dates` (str, optional): How to deal with missing dates in time series data, options: `['drop_dates',
 'drop_population', '0', 'median']` (default: `median`)
-* `metric_weights` (dict, optional): Weights for each metric in the data. If you want the splitting to focus on 
+* `metric_weights` (dict, optional): Weights for each metric in the data. If you want the splitting to focus on
 one metrics more than the other, you can prioritise this here (default: `{}`)
 
 
-### Match 
+### Match
 `Match(population, sample, metrics, splitting, date_col=None, ga_params={}, metric_weights={})`
 
 Takes DataFrame `sample` and finds a comparable group in `population`.
@@ -201,12 +201,12 @@ Arguments:
 * `splitting` (str): Name of column that represents individuals in the population that is getting split
 * `date_col` (str, optional): Name of column that represents time periods, if applicable. If left empty, it will
 perform a static split, i.e. not across timeseries, (default `None`)
-* `ga_params` (dict, optional): Parameters for the genetic algorithm `pygad.GA` module parameters, see 
+* `ga_params` (dict, optional): Parameters for the genetic algorithm `pygad.GA` module parameters, see
 [here](https://pygad.readthedocs.io/en/latest/README_pygad_ReadTheDocs.html#pygad-ga-class) for arguments you can pass
 (default: `{}`)
 * `splits` (list, optional): How many groups to split into, and relative size of the groups (default: `[0.5, 0.5]`,
 2 groups of equal size)
-* `metric_weights` (dict, optional): Weights for each metric in the data. If you want the splitting to focus on 
+* `metric_weights` (dict, optional): Weights for each metric in the data. If you want the splitting to focus on
 one metrics more than the other, you can prioritise this here (default: `{}`)
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
