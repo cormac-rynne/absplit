@@ -160,9 +160,12 @@ class TimeseriesUnstacker(Transformer):
         if self.missing_strategy == "median":
             return df.fillna(df.median())
         if self.missing_strategy == "ffill":
-            # Group by Metric (level=0) and fill across dates (axis=1)
-            # This prevents values from Metric A bleeding into Metric B
-            return df.groupby(level=0, axis=1).ffill()
+            # 1. Forward fill to propagate last known value
+            df_filled = df.groupby(level=0, axis=1).ffill()
+
+            # 2. Fill remaining (leading) NaNs with 0
+            # (Otherwise PyGAD will crash on the first generation)
+            return df_filled.fillna(0)
         raise ValueError(f"Unknown missing strategy: {self.missing_strategy}")
 
 
